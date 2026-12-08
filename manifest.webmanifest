@@ -32,7 +32,24 @@
         "application/pdf": [
           ".pdf"
         ]
-      }
+      },
+      "icons": [
+        {
+          "src": "icons/file-64.png",
+          "sizes": "64x64",
+          "type": "image/png"
+        },
+        {
+          "src": "icons/file-128.png",
+          "sizes": "128x128",
+          "type": "image/png"
+        },
+        {
+          "src": "icons/file-256.png",
+          "sizes": "256x256",
+          "type": "image/png"
+        }
+      ]
     }
   ],
   "categories": [
