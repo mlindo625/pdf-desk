@@ -563,15 +563,17 @@ async function convertFiles(files) {
   loadFiles(list, true);
 }
 async function convertEach(list) {
+  const pick = await pickSaveFolder();      // ask once, right after the click
+  if (!pick) return;
   let ok = 0;
   for (const f of list) {
     toast('Converting ' + f.name + '...', 60000);
     try {
       const r = await fileToPdf(f);
-      if (await saveBytes(r.bytes, r.converted ? r.name : baseName(f.name) + '.pdf')) ok++;
+      if (await saveToFolder(pick.folder, r.bytes, r.converted ? r.name : baseName(f.name) + '.pdf')) ok++;
     } catch (err) { toast(err.message, 6000); await new Promise(r => setTimeout(r, 2500)); }
   }
-  toast('Saved ' + ok + ' of ' + list.length + ' as PDF.', 4000);
+  toast('Saved ' + ok + ' of ' + list.length + ' as PDF' + (pick.folder ? ' in ' + pick.folder.name : '') + '.', 4000);
 }
 
 /* ---------- loading files ---------- */
@@ -1229,9 +1231,72 @@ async function buildPdf(list) {
 async function exportAndSave(list, filename) {
   if (!list.length) return;
   for (const e of els.values()) if (e.editor) e.editor.commit();
+  // Ask where to save first, while the click still counts, then build the PDF.
+  const target = await pickSaveTarget(filename);
+  if (!target) return false;
   toast('Preparing PDF...', 60000);
-  try { return await saveBytes(await buildPdf(list), filename); }
+  let bytes;
+  try { bytes = await buildPdf(list); }
   catch (err) { console.error(err); toast('Could not build the PDF: ' + (err && err.message || err), 6000); return false; }
+  return await writeTarget(target, bytes);
+}
+/* Where a PDF goes: a save window where the browser has one (Chrome, Edge), otherwise the Downloads folder. */
+const PICK_ID = 'pdfdesk-save';           // the browser remembers the last folder picked under this id
+const canPickFile = () => !downloads && typeof window.showSaveFilePicker === 'function';
+const canPickFolder = () => !downloads && typeof window.showDirectoryPicker === 'function';
+const isCancel = err => err && (err.name === 'AbortError');
+async function pickSaveTarget(filename) {
+  if (!canPickFile()) return { filename };
+  try {
+    const handle = await window.showSaveFilePicker({
+      id: PICK_ID, startIn: 'documents', suggestedName: filename,
+      types: [{ description: 'PDF document', accept: { 'application/pdf': ['.pdf'] } }]
+    });
+    return { handle, filename: handle.name };
+  } catch (err) {
+    if (isCancel(err)) { toast('Save cancelled.'); return null; }
+    console.warn('Save window unavailable, saving to Downloads instead.', err);
+    return { filename };
+  }
+}
+async function writeHandle(handle, bytes) {
+  const w = await handle.createWritable();
+  try { await w.write(new Blob([bytes], { type: 'application/pdf' })); await w.close(); }
+  catch (err) { try { await w.abort(); } catch (e) {} throw err; }
+}
+async function writeTarget(target, bytes) {
+  if (!target.handle) return await saveBytes(bytes, target.filename);
+  try { await writeHandle(target.handle, bytes); toast('Saved ' + target.handle.name); return true; }
+  catch (err) {
+    console.error(err);
+    const locked = err && (err.name === 'NoModificationAllowedError' || err.name === 'InvalidStateError');
+    toast(locked ? 'Could not save ' + target.handle.name + '. It may be open in another program. Close it there and try again.'
+                 : 'Could not save the PDF: ' + (err && err.message || err), 7000);
+    return false;
+  }
+}
+/* For "Separate PDFs": pick a folder once, then each PDF goes in it without replacing a file that's already there. */
+async function pickSaveFolder() {
+  if (!canPickFolder()) return { folder: null };
+  try { return { folder: await window.showDirectoryPicker({ id: PICK_ID, mode: 'readwrite', startIn: 'documents' }) }; }
+  catch (err) {
+    if (isCancel(err)) { toast('Save cancelled.'); return null; }
+    console.warn('Folder window unavailable, saving to Downloads instead.', err);
+    return { folder: null };
+  }
+}
+async function freeName(folder, filename) {
+  const m = filename.match(/^(.*?)(\.pdf)?$/i), stem = m[1], ext = m[2] || '.pdf';
+  for (let n = 1; n < 1000; n++) {
+    const name = n === 1 ? stem + ext : stem + ' (' + n + ')' + ext;
+    try { await folder.getFileHandle(name); } catch (err) { if (err && err.name === 'NotFoundError') return name; throw err; }
+  }
+  return stem + ' ' + Date.now() + ext;
+}
+async function saveToFolder(folder, bytes, filename) {
+  if (!folder) return await saveBytes(bytes, filename);
+  try { const name = await freeName(folder, filename); await writeHandle(await folder.getFileHandle(name, { create: true }), bytes); return true; }
+  catch (err) { console.error(err); toast('Could not save ' + filename + ': ' + (err && err.message || err), 6000); return false; }
 }
 async function saveBytes(bytes, filename) {
   try {
@@ -1246,7 +1311,7 @@ async function saveBytes(bytes, filename) {
     }
     const url = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000); toast('Saved ' + filename); return true;
+    setTimeout(() => URL.revokeObjectURL(url), 5000); toast('Saved ' + filename + ' to Downloads'); return true;
   } catch (err) { console.error(err); toast('Could not save the PDF: ' + (err && err.message || err), 6000); return false; }
 }
 async function savePdf() {

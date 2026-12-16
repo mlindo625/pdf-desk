@@ -18,6 +18,9 @@ What converts well, and what doesn't:
 - Word files are laid out in the browser and saved as page images, so they look close to Word but not always exact, and their text can't be searched or copied. For an exact copy, use Word's own File, Save As, PDF.
 - Older .doc files, Excel, PowerPoint and iPhone HEIC photos can't be converted here yet.
 
+## Saving
+In Chrome and Edge, **Save PDF**, **Save as PDF**, **Extract** and Ctrl+S open a save window so you pick the folder and file name. It opens in the last folder you used. For **Separate PDFs** you pick a folder once and each PDF goes there; a file that's already there is never replaced. Browsers without a save window (Safari, Firefox) save to Downloads.
+
 ## Install as an app
 Open the site in Chrome or Edge and choose **Install** in the address bar (or Menu, then "Install PDF Desk").
 On iPhone/iPad use Safari, Share, **Add to Home Screen**. Once installed it works offline.
