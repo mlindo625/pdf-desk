@@ -1,7 +1,7 @@
 {
   "name": "PDF Desk",
   "short_name": "PDF Desk",
-  "description": "View, annotate, sign, fill and organize PDFs privately on your device.",
+  "description": "View, annotate, sign, fill and organize PDFs, and convert pictures and Word files to PDF, privately on your device.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
@@ -31,6 +31,58 @@
       "accept": {
         "application/pdf": [
           ".pdf"
+        ]
+      },
+      "icons": [
+        {
+          "src": "icons/file-64.png",
+          "sizes": "64x64",
+          "type": "image/png"
+        },
+        {
+          "src": "icons/file-128.png",
+          "sizes": "128x128",
+          "type": "image/png"
+        },
+        {
+          "src": "icons/file-256.png",
+          "sizes": "256x256",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "action": "./",
+      "accept": {
+        "image/jpeg": [
+          ".jpg",
+          ".jpeg",
+          ".jfif"
+        ],
+        "image/png": [
+          ".png"
+        ],
+        "image/gif": [
+          ".gif"
+        ],
+        "image/webp": [
+          ".webp"
+        ],
+        "image/bmp": [
+          ".bmp"
+        ],
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [
+          ".docx"
+        ],
+        "text/plain": [
+          ".txt"
+        ],
+        "text/csv": [
+          ".csv"
+        ],
+        "text/html": [
+          ".html",
+          ".htm"
         ]
       },
       "icons": [

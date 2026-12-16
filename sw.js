@@ -1,5 +1,6 @@
-const CACHE = 'pdf-desk-v2';
+const CACHE = 'pdf-desk-v3';
 const ASSETS = ['./', 'index.html', 'manifest.webmanifest', 'vendor/pdf.min.js', 'vendor/pdf.worker.min.js', 'vendor/pdf-lib.min.js',
+  'vendor/jszip.min.js', 'vendor/docx-preview.min.js', 'vendor/html2canvas.min.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/apple-touch-icon.png', 'icons/file-64.png', 'icons/file-128.png', 'icons/file-256.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => {

@@ -89,6 +89,9 @@ body[data-tool=edit] .ov{cursor:default}
 #empty .box.over{border-color:var(--accent);background:var(--accentSoft)}
 #empty button{font-size:14px;padding:9px 20px}
 .hint{font-size:11.5px;color:var(--mute);margin-top:14px}
+#empty .row2{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+#convBar{position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;justify-content:center;flex-wrap:wrap;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--line);box-shadow:0 2px 8px rgba(0,0,0,.15)}
+#convBar b{font-weight:600}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#20242c;color:#fff;padding:9px 16px;border-radius:10px;box-shadow:0 4px 18px rgba(0,0,0,.4);opacity:0;pointer-events:none;transition:opacity .2s;z-index:50;max-width:80vw}
 #toast.show{opacity:1}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:40;padding:16px}
@@ -114,8 +117,9 @@ body[data-tool=edit] .ov{cursor:default}
 
 <header id="bar">
   <div class="grp">
-    <button id="bOpen" class="primary" title="Open a PDF (replaces the current document)">Open</button>
-    <button id="bAdd" title="Add pages from another PDF to the end">Add PDF</button>
+    <button id="bOpen" class="primary" title="Open a PDF, picture or Word file (replaces the current document)">Open</button>
+    <button id="bConvert" title="Convert pictures, Word, text and web page files to PDF"><svg class="i" viewBox="0 0 24 24"><path d="M14 3H6v18h12V7zM14 3v4h4M9 14h6M12 11l3 3-3 3"/></svg>Convert to PDF</button>
+    <button id="bAdd" title="Add pages from another PDF, picture or Word file to the end">Add file</button>
     <button id="bSave" disabled title="Save the edited PDF">Save PDF</button>
   </div>
   <div class="sep"></div>
@@ -168,19 +172,21 @@ body[data-tool=edit] .ov{cursor:default}
     <div id="thumbs"></div>
   </aside>
   <div id="viewer">
+    <div id="convBar" hidden role="status"><span>Converted from <b id="convFrom"></b>. It isn't saved as a PDF yet.</span><button class="primary" id="bConvSave">Save as PDF</button><button id="bConvX" title="Hide this bar" aria-label="Hide this bar">&times;</button></div>
     <div id="pages"></div>
     <div id="empty">
       <div class="box" id="drop">
         <h1>PDF Desk</h1>
-        <p>View, annotate, sign, merge and split PDFs. Your files stay on this device.</p>
-        <button class="primary" id="bOpen2">Open a PDF</button>
-        <div class="hint">or drop PDF files anywhere on this page</div>
+        <p>View, annotate, sign, merge and split PDFs, and turn pictures and Word files into PDFs. Your files stay on this device.</p>
+        <div class="row2"><button class="primary" id="bOpen2">Open a PDF</button><button id="bConvert2">Convert a file to PDF</button></div>
+        <div class="hint">or drop PDFs, pictures or Word files anywhere on this page</div>
       </div>
     </div>
   </div>
 </div>
 
 <input id="fi" type="file" accept="application/pdf,.pdf" multiple hidden>
+<input id="fc" type="file" multiple hidden>
 <div id="toast" role="status"></div>
 
 <script src="vendor/pdf.min.js"></script>
@@ -200,7 +206,7 @@ const S = {
   color: { hl: '#ffd400', pen: '#d92d20', text: '#111111' },
   textSize: 14, penW: 2.2,
   sel: null, selPages: new Set(), anchor: null, cur: 0, area: 'viewer',
-  undo: [], redo: [], dirty: false, name: 'document',
+  undo: [], redo: [], dirty: false, name: 'document', converted: false,
   search: { q: '', hits: [], total: 0, k: -1, cur: null }, sig: null
 };
 let nextId = 1, downloads = null, searchTok = 0;
@@ -342,23 +348,254 @@ function drawOverlay(e) {
 }
 function redrawAll() { for (const e of els.values()) drawOverlay(e); }
 
+/* ---------- converting other files to PDF ----------
+   Pictures, Word (.docx), text and web pages are turned into PDF pages here, on this device,
+   before they are opened like any other PDF. Nothing is uploaded. */
+const CONV = [
+  { kind: 'image', label: 'picture', re: /\.(jpe?g|jfif|png|gif|webp|bmp|avif|svg)$/i, mime: /^image\/(jpeg|png|gif|webp|bmp|avif|svg\+xml)$/i },
+  { kind: 'docx', label: 'Word file', re: /\.docx$/i, mime: /wordprocessingml\.document/i },
+  { kind: 'text', label: 'text file', re: /\.(txt|text|csv|tsv|md|markdown|log|json|xml)$/i, mime: /^text\/(plain|csv|tab-separated-values|markdown)$/i },
+  { kind: 'html', label: 'web page', re: /\.html?$/i, mime: /^text\/html$/i }
+];
+const NOT_YET = [
+  [/\.doc$/i, 'Older Word files (.doc) can\'t be converted here. Open it in Word, save it as .docx, then convert that.'],
+  [/\.(xlsx?|xlsm|ods)$/i, 'Excel files can\'t be converted here yet. In Excel, use File, Save As, PDF.'],
+  [/\.(pptx?|odp|key)$/i, 'PowerPoint files can\'t be converted here yet. In PowerPoint, use File, Save As, PDF.'],
+  [/\.(heic|heif)$/i, 'iPhone HEIC photos can\'t be read by the browser. Send the photo as a JPEG (most iPhones do this when you email or AirDrop it), then convert that.'],
+  [/\.(rtf|odt|pages)$/i, 'This kind of document can\'t be converted here yet. Save it as .docx or PDF from the app that made it.']
+];
+const isPdf = f => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name);
+const convKind = f => { const c = CONV.find(c => c.re.test(f.name) || (f.type && c.mime.test(f.type))); return c ? c.kind : null; };
+const baseName = n => n.replace(/\.[^.\\/]+$/, '') || 'document';
+const ACCEPT_ALL = 'application/pdf,.pdf,image/*,.jpg,.jpeg,.jfif,.png,.gif,.webp,.bmp,.avif,.svg,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.txt,.text,.csv,.tsv,.md,.log,.json,.xml,.html,.htm';
+const ACCEPT_CONVERT = ACCEPT_ALL.replace('application/pdf,.pdf,', '');
+const LETTER = [612, 792];
+
+const scriptLoads = {};
+function loadScript(src) {
+  return scriptLoads[src] || (scriptLoads[src] = new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = src; s.onload = res;
+    s.onerror = () => { delete scriptLoads[src]; rej(new Error('Could not load ' + src + '. Open PDF Desk once while online so it can be saved for offline use.')); };
+    document.head.appendChild(s);
+  }));
+}
+function canvasBlob(cv, type, q) { return new Promise((res, rej) => cv.toBlob(b => b ? res(b) : rej(new Error('Could not encode the image.')), type, q)); }
+async function blobBytes(b) { return new Uint8Array(await b.arrayBuffer()); }
+
+/* An area behind the app (hidden by it, but still laid out) where Word and web pages are drawn
+   before a picture is taken of them. */
+function makeStage(width) {
+  const st = document.createElement('div');
+  st.style.cssText = 'position:fixed;left:0;top:0;background:#fff;color:#000;z-index:-1;pointer-events:none;' + (width ? 'width:' + width + 'px;' : '');
+  document.body.appendChild(st);
+  return st;
+}
+
+async function imageToPdf(file) {
+  const { PDFDocument } = PDFLib, out = await PDFDocument.create();
+  const isSvg = /svg/i.test(file.type) || /\.svg$/i.test(file.name);
+  let im, iw, ih;
+  if (/png/i.test(file.type) || /\.png$/i.test(file.name)) {
+    try { im = await out.embedPng(await blobBytes(file)); iw = im.width; ih = im.height; } catch (e) { im = null; }
+  }
+  if (!im) {
+    let src;
+    if (isSvg) {
+      const url = URL.createObjectURL(file);
+      try {
+        src = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Could not read that picture.')); i.src = url; });
+      } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+    } else {
+      try { src = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+      catch (e) { throw new Error('This browser could not read that picture.'); }
+    }
+    let w = src.naturalWidth || src.width || 800, h = src.naturalHeight || src.height || 600;
+    if (isSvg && w < 1200) { const k = 1600 / w; w *= k; h *= k; }      // draw drawings sharp
+    const cap = 4200 / Math.max(w, h); if (cap < 1) { w *= cap; h *= cap; }
+    const cv = document.createElement('canvas'); cv.width = Math.round(w); cv.height = Math.round(h);
+    const ctx = cv.getContext('2d');
+    const photo = /jpe?g|jfif|avif|webp|bmp/i.test(file.type + file.name);
+    if (photo) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); }
+    ctx.drawImage(src, 0, 0, cv.width, cv.height);
+    if (src.close) src.close();
+    im = photo ? await out.embedJpg(await blobBytes(await canvasBlob(cv, 'image/jpeg', 0.92)))
+               : await out.embedPng(await blobBytes(await canvasBlob(cv, 'image/png')));
+    iw = cv.width; ih = cv.height;
+  }
+  const land = iw > ih, W = land ? LETTER[1] : LETTER[0], H = land ? LETTER[0] : LETTER[1], m = 18;
+  const k = Math.min((W - 2 * m) / iw, (H - 2 * m) / ih), dw = iw * k, dh = ih * k;
+  out.addPage([W, H]).drawImage(im, { x: (W - dw) / 2, y: (H - dh) / 2, width: dw, height: dh });
+  return out.save();
+}
+
+async function textToPdf(file) {
+  const { PDFDocument, StandardFonts, rgb } = PDFLib, out = await PDFDocument.create();
+  const mono = /\.(csv|tsv|log|json|xml)$/i.test(file.name);
+  const font = await out.embedFont(mono ? StandardFonts.Courier : StandardFonts.Helvetica);
+  const size = mono ? 9 : 11, lh = size * 1.32, W = LETTER[0], H = LETTER[1], m = 54, maxW = W - 2 * m;
+  const raw = (await file.text()).replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
+  const lines = [];
+  const fit = s => font.widthOfTextAtSize(s, size) <= maxW;
+  for (const line of raw.split('\n')) {
+    const para = sanitize(line);
+    if (!para.length) { lines.push(''); continue; }
+    let cur = '';
+    for (const word of para.split(/(?<= )/)) {
+      if (fit(cur + word)) { cur += word; continue; }
+      if (cur) { lines.push(cur.trimEnd()); cur = ''; }
+      let w = word;
+      while (!fit(w)) {                                  // a word longer than a line: break it
+        let n = w.length; while (n > 1 && !fit(w.slice(0, n))) n--;
+        lines.push(w.slice(0, n)); w = w.slice(n);
+      }
+      cur = w;
+    }
+    lines.push(cur.trimEnd());
+  }
+  const per = Math.max(1, Math.floor((H - 2 * m) / lh));
+  for (let i = 0; i < Math.max(lines.length, 1); i += per) {
+    const pg = out.addPage([W, H]);
+    lines.slice(i, i + per).forEach((ln, j) => { if (ln) pg.drawText(ln, { x: m, y: H - m - size - j * lh, size, font, color: rgb(0.07, 0.07, 0.07) }); });
+  }
+  return out.save();
+}
+
+/* Take a picture of a laid-out page and cut it into PDF pages of the given size (in points). */
+async function shootToPdf(out, el, Wpt, Hpt) {
+  const cv = await html2canvas(el, {
+    scale: 2, backgroundColor: '#ffffff', useCORS: true, logging: false, imageTimeout: 8000,
+    windowWidth: Math.max(el.ownerDocument.defaultView.innerWidth, el.scrollWidth + 40), windowHeight: Math.max(el.ownerDocument.defaultView.innerHeight, el.scrollHeight + 40),
+    ignoreElements: n => n.id === 'main' || n.id === 'bar' || n.id === 'toast' || (n.classList && n.classList.contains('modal'))
+  });
+  const sliceH = Math.round(cv.width * Hpt / Wpt);
+  const n = Math.max(1, Math.ceil(cv.height / sliceH - 0.03));
+  for (let i = 0; i < n; i++) {
+    const c = document.createElement('canvas'); c.width = cv.width; c.height = sliceH;
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(cv, 0, i * sliceH, cv.width, Math.min(sliceH, cv.height - i * sliceH), 0, 0, cv.width, Math.min(sliceH, cv.height - i * sliceH));
+    const im = await out.embedJpg(await blobBytes(await canvasBlob(c, 'image/jpeg', 0.9)));
+    out.addPage([Wpt, Hpt]).drawImage(im, { x: 0, y: 0, width: Wpt, height: Hpt });
+  }
+}
+const pt = v => { const m = /([\d.]+)\s*(pt|px|in|cm|mm)?/.exec(v || ''); if (!m) return 0; const n = parseFloat(m[1]); return ({ px: n * 0.75, in: n * 72, cm: n * 72 / 2.54, mm: n * 72 / 25.4 })[m[2]] || n; };
+
+async function docxToPdf(file) {
+  await loadScript('vendor/jszip.min.js');
+  await Promise.all([loadScript('vendor/docx-preview.min.js'), loadScript('vendor/html2canvas.min.js')]);
+  const { PDFDocument } = PDFLib, out = await PDFDocument.create();
+  const stage = makeStage(), styles = document.createElement('div'), body = document.createElement('div');
+  stage.append(styles, body);
+  try {
+    await docx.renderAsync(await file.arrayBuffer(), body, styles, {
+      inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: false, useBase64URL: true,
+      renderHeaders: true, renderFooters: true, renderFootnotes: true, renderEndnotes: true,
+      renderComments: false, renderChanges: false, experimental: true
+    });
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    await Promise.all([...body.querySelectorAll('img')].map(i => i.complete ? 0 : new Promise(r => { i.onload = i.onerror = r; })));
+    const secs = [...body.querySelectorAll('section.docx')].filter(s => !s.parentElement.closest('section.docx'));
+    if (!secs.length) throw new Error('That Word file looks empty.');
+    for (const s of secs) {
+      const Wpt = pt(s.style.width) || LETTER[0], Hpt = pt(s.style.minHeight) || LETTER[1];
+      s.style.width = (Wpt / 0.75) + 'px'; s.style.minHeight = (Hpt / 0.75) + 'px';
+      await shootToPdf(out, s, Wpt, Hpt);
+    }
+  } finally { stage.remove(); }
+  return out.save();
+}
+
+async function htmlToPdf(file) {
+  await loadScript('vendor/html2canvas.min.js');
+  const { PDFDocument } = PDFLib, out = await PDFDocument.create();
+  const doc = new DOMParser().parseFromString(await file.text(), 'text/html');
+  doc.querySelectorAll('script,iframe,object,embed,link[rel=import],meta[http-equiv]').forEach(n => n.remove());
+  doc.querySelectorAll('*').forEach(n => [...n.attributes].forEach(a => { if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) n.removeAttribute(a.name); }));
+  const fr = document.createElement('iframe');
+  fr.setAttribute('sandbox', 'allow-same-origin');                         // no scripts run inside
+  fr.style.cssText = 'position:fixed;left:0;top:0;width:816px;height:1056px;border:0;background:#fff;z-index:-1;pointer-events:none';
+  document.body.appendChild(fr);
+  try {
+    fr.srcdoc = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+    await new Promise(r => { fr.onload = r; setTimeout(r, 4000); });
+    const d = fr.contentDocument; if (!d || !d.body) throw new Error('Could not read that web page.');
+    d.body.style.margin = '0'; d.body.style.padding = '48px'; d.body.style.background = d.body.style.background || '#fff';
+    await new Promise(r => setTimeout(r, 300));
+    fr.style.height = Math.max(1056, d.documentElement.scrollHeight) + 'px';
+    await shootToPdf(out, d.body, LETTER[0], LETTER[1]);
+  } finally { fr.remove(); }
+  return out.save();
+}
+
+/* Returns the file's PDF bytes, converting it first when it is not a PDF. */
+async function fileToPdf(f) {
+  if (isPdf(f)) return { bytes: new Uint8Array(await f.arrayBuffer()), name: f.name, converted: false };
+  const kind = convKind(f);
+  if (!kind) {
+    const why = NOT_YET.find(([re]) => re.test(f.name));
+    throw Object.assign(new Error(why ? why[1] : f.name + ' is not a kind of file PDF Desk can open or convert.'), { friendly: true });
+  }
+  const conv = { image: imageToPdf, docx: docxToPdf, text: textToPdf, html: htmlToPdf }[kind];
+  try { return { bytes: new Uint8Array(await conv(f)), name: baseName(f.name) + '.pdf', converted: true, from: f.name }; }
+  catch (err) { console.error(err); throw Object.assign(new Error('Could not convert ' + f.name + (err && err.message ? ': ' + err.message : '.')), { friendly: true }); }
+}
+
+/* the bar that offers to save a converted file */
+function showConvBar(fromNames) {
+  const bar = $('#convBar');
+  $('#convFrom').textContent = fromNames.length > 1 ? fromNames.length + ' files' : fromNames[0];
+  bar.hidden = false;
+}
+function hideConvBar() { $('#convBar').hidden = true; }
+
+/* Convert button: one file opens for a look; several can be combined or saved one by one. */
+async function convertFiles(files) {
+  const list = [...files];
+  if (!list.length) return;
+  if (list.length > 1) {
+    const r = await ask('Convert ' + list.length + ' files to PDF', 'Put them together in one PDF, or save each one as its own PDF?', [['Cancel', 'no'], ['Separate PDFs', 'each'], ['One PDF', 'one', true]]);
+    if (r === 'no') return;
+    if (r === 'each') { await convertEach(list); return; }
+  }
+  if (S.pages.length && S.dirty) {
+    const r = await ask('Open the converted file?', 'You have unsaved changes. Opening the converted file will discard them.', [['Cancel', 'no'], ['Discard and open', 'yes', true]]);
+    if (r !== 'yes') return;
+  }
+  loadFiles(list, true);
+}
+async function convertEach(list) {
+  let ok = 0;
+  for (const f of list) {
+    toast('Converting ' + f.name + '...', 60000);
+    try {
+      const r = await fileToPdf(f);
+      if (await saveBytes(r.bytes, r.converted ? r.name : baseName(f.name) + '.pdf')) ok++;
+    } catch (err) { toast(err.message, 6000); await new Promise(r => setTimeout(r, 2500)); }
+  }
+  toast('Saved ' + ok + ' of ' + list.length + ' as PDF.', 4000);
+}
+
 /* ---------- loading files ---------- */
 async function loadFiles(files, replace) {
-  const list = [...files].filter(f => /pdf/i.test(f.type) || /\.pdf$/i.test(f.name));
-  if (!list.length) { toast('That does not look like a PDF file.'); return; }
-  if (replace) resetDoc();
+  const all = [...files], list = all.filter(f => isPdf(f) || convKind(f));
+  if (!list.length) {
+    const f = all[0], why = f && NOT_YET.find(([re]) => re.test(f.name));
+    toast(why ? why[1] : 'PDF Desk can open PDFs and convert pictures, Word (.docx), text and web page files.', 6000); return;
+  }
+  if (replace) { resetDoc(); hideConvBar(); }
   else pushUndo();
-  const busy = toast('Opening...', 60000);
   let added = 0, formCount = 0;
+  const convertedFrom = [];
   for (const f of list) {
     try {
-      const bytes = new Uint8Array(await f.arrayBuffer());
+      toast((isPdf(f) ? 'Opening ' : 'Converting ') + f.name + '...', 60000);
+      const got = await fileToPdf(f), bytes = got.bytes;
+      if (got.converted) convertedFrom.push(got.from);
       const pdf = await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
-      const srcObj = { name: f.name, bytes, pdf };
+      const srcObj = { name: got.name, bytes, pdf };
       try { await readForm(srcObj); } catch (fe) { console.warn('form read failed', fe); srcObj.fields = null; srcObj.wmap = null; }
       formCount += srcObj.fields ? srcObj.fields.filter(x => x.widgets).length : 0;
       const si = S.sources.push(srcObj) - 1;
-      if (!S.pages.length && !added) S.name = f.name.replace(/\.pdf$/i, '');
+      if (!S.pages.length && !added) { S.name = baseName(got.name); S.converted = !!got.converted; }
       for (let i = 1; i <= pdf.numPages; i++) {
         const pg = await pdf.getPage(i), vp = pg.getViewport({ scale: 1 });
         S.pages.push({ id: nextId++, src: si, idx: i - 1, s: pg.rotate % 360, rot: 0, w: vp.width, h: vp.height, ann: [] });
@@ -366,7 +603,8 @@ async function loadFiles(files, replace) {
       added++;
     } catch (err) {
       console.error(err);
-      toast(err && err.name === 'PasswordException' ? f.name + ' is password protected, which is not supported yet.' : 'Could not open ' + f.name + '.', 4500);
+      toast(err && err.name === 'PasswordException' ? f.name + ' is password protected, which is not supported yet.' : err && err.friendly ? err.message : 'Could not open ' + f.name + '.', 6000);
+      if (list.length > 1) await new Promise(r => setTimeout(r, 2500));
     }
   }
   if (!added) { if (!replace) S.undo.pop(); updateUI(); return; }
@@ -375,8 +613,12 @@ async function loadFiles(files, replace) {
   layout();
   if (first) { fitWidth(true); viewer.scrollTop = 0; }
   updateUI();
-  toast((added > 1 || !replace ? 'Added ' + added + ' file' + (added > 1 ? 's' : '') : 'Opened ' + list[0].name) + (formCount ? '. Fillable fields are highlighted in blue.' : ''), formCount ? 4200 : 2600);
-  if (!replace) S.dirty = true; else S.dirty = false;
+  toast((added > 1 || !replace ? 'Added ' + added + ' file' + (added > 1 ? 's' : '') : (convertedFrom.length ? 'Converted ' : 'Opened ') + list[0].name) + (formCount ? '. Fillable fields are highlighted in blue.' : ''), formCount ? 4200 : 2600);
+  if (!replace) S.dirty = true; else S.dirty = convertedFrom.length > 0;
+  if (convertedFrom.length && replace) {
+    if (list.length > 1) S.name = baseName(list[0].name) + '-combined';
+    showConvBar(convertedFrom);
+  }
 }
 function resetDoc() {
   for (const e of els.values()) { cancelRender(e); e.root.remove(); }
@@ -384,7 +626,7 @@ function resetDoc() {
   els.clear(); thumbs.clear();
   S.sources.forEach(s => { try { s.pdf.destroy(); } catch (e) {} });
   S.sources = []; S.pages = []; S.byId.clear(); S.sel = null; S.selPages.clear(); S.anchor = null;
-  S.undo = []; S.redo = []; S.dirty = false; S.cur = 0; S.search = { q: '', hits: [], total: 0, k: -1, cur: null };
+  S.undo = []; S.redo = []; S.dirty = false; S.converted = false; S.cur = 0; S.search = { q: '', hits: [], total: 0, k: -1, cur: null };
   textCache.clear(); $('#q').value = ''; $('#qs').textContent = '';
 }
 function rebuildIndex() { S.byId = new Map(S.pages.map(p => [p.id, p])); }
@@ -988,8 +1230,12 @@ async function exportAndSave(list, filename) {
   if (!list.length) return;
   for (const e of els.values()) if (e.editor) e.editor.commit();
   toast('Preparing PDF...', 60000);
+  try { return await saveBytes(await buildPdf(list), filename); }
+  catch (err) { console.error(err); toast('Could not build the PDF: ' + (err && err.message || err), 6000); return false; }
+}
+async function saveBytes(bytes, filename) {
   try {
-    const bytes = await buildPdf(list), blob = new Blob([bytes], { type: 'application/pdf' });
+    const blob = new Blob([bytes], { type: 'application/pdf' });
     if (downloads) {
       try { await downloads.save({ filename, data: blob }); toast('Saved ' + filename); return true; }
       catch (err) {
@@ -1001,9 +1247,12 @@ async function exportAndSave(list, filename) {
     const url = URL.createObjectURL(blob), a = document.createElement('a');
     a.href = url; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000); toast('Saved ' + filename); return true;
-  } catch (err) { console.error(err); toast('Could not build the PDF: ' + (err && err.message || err), 6000); return false; }
+  } catch (err) { console.error(err); toast('Could not save the PDF: ' + (err && err.message || err), 6000); return false; }
 }
-async function savePdf() { if (await exportAndSave(S.pages, S.name.replace(/[\\/:*?"<>|]/g, '_') + '-edited.pdf')) S.dirty = false; }
+async function savePdf() {
+  const base = S.name.replace(/[\\/:*?"<>|]/g, '_');
+  if (await exportAndSave(S.pages, base + (S.converted ? '.pdf' : '-edited.pdf'))) { S.dirty = false; hideConvBar(); }
+}
 function extractPages() {
   const t = targets(); if (!t.length) return;
   exportAndSave(t, S.name.replace(/[\\/:*?"<>|]/g, '_') + '-pages-' + (S.pages.indexOf(t[0]) + 1) + (t.length > 1 ? '-' + (S.pages.indexOf(t[t.length - 1]) + 1) : '') + '.pdf');
@@ -1117,8 +1366,13 @@ async function chooseFiles(mode) {
   }
   fi.dataset.mode = mode; fi.value = ''; fi.click();
 }
+fi.accept = ACCEPT_ALL;
 fi.onchange = () => { if (fi.files.length) loadFiles(fi.files, fi.dataset.mode === 'open'); };
 $('#bOpen').onclick = () => chooseFiles('open'); $('#bOpen2').onclick = () => chooseFiles('open'); $('#bAdd').onclick = () => chooseFiles('add');
+const fc = $('#fc'); fc.accept = ACCEPT_CONVERT;
+fc.onchange = () => { if (fc.files.length) convertFiles(fc.files); };
+$('#bConvert').onclick = $('#bConvert2').onclick = () => { fc.value = ''; fc.click(); };
+$('#bConvSave').onclick = savePdf; $('#bConvX').onclick = hideConvBar;
 $('#bSave').onclick = savePdf;
 $('#bUndo').onclick = undo; $('#bRedo').onclick = redo; $('#bDelAnn').onclick = deleteSelAnn;
 $('#bZin').onclick = () => setZoom(S.zoom * 1.2); $('#bZout').onclick = () => setZoom(S.zoom / 1.2); $('#bFit').onclick = () => fitWidth(false);
@@ -1140,6 +1394,7 @@ document.addEventListener('keydown', ev => {
   if (mod && ev.key.toLowerCase() === 'z' && !typing) { ev.preventDefault(); ev.shiftKey ? redo() : undo(); }
   else if (mod && ev.key.toLowerCase() === 'y' && !typing) { ev.preventDefault(); redo(); }
   else if (mod && ev.key.toLowerCase() === 'f' && S.pages.length) { ev.preventDefault(); $('#q').focus(); $('#q').select(); }
+  else if (mod && ev.key.toLowerCase() === 's' && S.pages.length) { ev.preventDefault(); savePdf(); }
   else if ((ev.key === 'Delete' || ev.key === 'Backspace') && !typing) {
     if (getSel()) { ev.preventDefault(); deleteSelAnn(); }
     else if (S.area === 'side' && S.selPages.size) { ev.preventDefault(); deletePages(); }
@@ -1157,7 +1412,7 @@ window.addEventListener('drop', async ev => {
   if (!ev.dataTransfer || !ev.dataTransfer.files.length) return;
   ev.preventDefault(); const files = ev.dataTransfer.files;
   if (!S.pages.length) { loadFiles(files, true); return; }
-  const r = await ask('Add these files?', 'Add the dropped PDF pages to the end of the current document, or replace the current document?', [['Cancel', 'no'], ['Replace', 'replace'], ['Add to end', 'add', true]]);
+  const r = await ask('Add these files?', 'Add the dropped files as pages at the end of the current document, or replace the current document?', [['Cancel', 'no'], ['Replace', 'replace'], ['Add to end', 'add', true]]);
   if (r === 'add') loadFiles(files, false); else if (r === 'replace') loadFiles(files, true);
 });
 window.addEventListener('beforeunload', ev => { if (S.dirty && S.pages.length) { ev.preventDefault(); ev.returnValue = ''; } });
@@ -1172,7 +1427,9 @@ if ('launchQueue' in window) {
     if (!params.files || !params.files.length) return;
     const files = [];
     for (const h of params.files) { try { files.push(await h.getFile()); } catch (e) {} }
-    if (files.length) loadFiles(files, !S.pages.length || !S.dirty);
+    if (!files.length) return;
+    if (files.length > 1 && files.every(f => !isPdf(f))) { convertFiles(files); return; }
+    loadFiles(files, !S.pages.length || !S.dirty);
   });
 }
 </script>
